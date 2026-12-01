@@ -108,8 +108,8 @@
         }
       },
       "price_rules": {
-        "calculation": "data.storeInfo.out_recycle != 0 ? data.storeInfo.price - data.storeInfo.out_diff : unavailable",
-        "sell_price_path": "data.storeInfo.price",
+        "calculation": "detail.data.storeInfo.out_recycle != 0 ? catalog_item.price - detail.data.storeInfo.out_diff : unavailable",
+        "sell_price_path": "catalog_item.price (GET /api/home/products, matched by product id)",
         "out_diff_path": "data.storeInfo.out_diff",
         "availability_path": "data.storeInfo.out_recycle"
       }

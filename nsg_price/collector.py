@@ -7,6 +7,7 @@ import time
 import warnings
 from datetime import datetime, timezone
 from typing import Any
+from urllib.parse import urlencode, urlsplit, urlunsplit
 
 import requests
 import urllib3
@@ -122,6 +123,33 @@ def normalize_headers(headers: dict[str, Any]) -> dict[str, str]:
     return normalized
 
 
+def fetch_hailuo_prices(
+    endpoint: dict[str, Any], request_settings: dict[str, Any], wanted_ids: set[str],
+    *, page_size: int = 100, max_pages: int = 200,
+) -> dict[str, dict[str, Any]]:
+    origin = urlsplit(endpoint["url"])
+    found: dict[str, dict[str, Any]] = {}
+    seen: set[str] = set()
+    for page in range(1, max_pages + 1):
+        query = urlencode({"ids[]": 0, "page": page, "limit": page_size})
+        url = urlunsplit((origin.scheme, origin.netloc, "/api/home/products", query, ""))
+        payload = request_json({"method": "GET", "url": url, "headers": endpoint.get("headers", {})}, request_settings)
+        data = payload.get("data")
+        items = data.get("list") if isinstance(data, dict) else None
+        if payload.get("status") != 200 or not isinstance(items, list):
+            raise RuntimeError("hailuo catalog returned an invalid product list")
+        if not items:
+            return found
+        ids = {str(item["id"]) for item in items if isinstance(item, dict) and item.get("id") is not None}
+        if not ids - seen:
+            raise RuntimeError(f"hailuo catalog repeated page: {page}")
+        seen.update(ids)
+        found.update({str(item["id"]): item for item in items if isinstance(item, dict) and str(item.get("id")) in wanted_ids})
+        if wanted_ids <= found.keys() or len(items) < page_size:
+            return found
+    raise RuntimeError(f"hailuo catalog exceeded {max_pages} pages")
+
+
 def hangzhouxizi_detail_bianma(detail: dict[str, Any], preferred_sku_id: str | None = None) -> str | None:
     data = detail.get("data") if isinstance(detail.get("data"), dict) else {}
     guige_groups = data.get("guige") if isinstance(data, dict) else None
@@ -215,8 +243,17 @@ def collect(config: dict[str, Any], game_slug: str | None = None, dry_run: bool 
     merchants = config.get("merchants", {})
     records: list[dict[str, Any]] = []
     mogushijian_catalog: list[dict[str, Any]] | None = None
+    hailuo_prices: dict[str, dict[str, Any]] | None = None
+    hailuo_catalog_error: Exception | None = None
+    games = enabled_games(config, game_slug)
+    hailuo_ids = {
+        str(ids.get("game_id") or ids.get("productId") or ids.get("id"))
+        for game in games
+        for ids in [game.get("merchant_ids", {}).get("hailuo", {})]
+        if ids.get("game_id") or ids.get("productId") or ids.get("id")
+    }
     fetched_at = datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
-    for game in enabled_games(config, game_slug):
+    for game in games:
         merchant_ids = game.get("merchant_ids", {})
         for merchant_key, merchant in merchants.items():
             merchant_name = merchant.get("name", merchant_key)
@@ -303,6 +340,19 @@ def collect(config: dict[str, Any], game_slug: str | None = None, dry_run: bool 
                     game_id = raw.get("cardsId")
                 else:
                     raw = request_merchant_payload(merchant, endpoint, request_settings)
+                    if parser_name == "hailuo":
+                        store = (raw.get("data") or {}).get("storeInfo") or {}
+                        if store.get("id") is not None and str(store.get("out_recycle")) != "0":
+                            if hailuo_prices is None and hailuo_catalog_error is None:
+                                try:
+                                    hailuo_prices = fetch_hailuo_prices(endpoint, request_settings, hailuo_ids)
+                                except Exception as exc:
+                                    hailuo_catalog_error = exc
+                            if hailuo_catalog_error is not None:
+                                raise RuntimeError(f"hailuo catalog failed: {hailuo_catalog_error}") from hailuo_catalog_error
+                            if str(store["id"]) != str(game_id):
+                                raise RuntimeError("hailuo detail returned a different product id")
+                            raw = {"detail": raw, "catalog_item": (hailuo_prices or {}).get(str(game_id))}
                 parsed = parser(raw)
                 record = {
                     "merchant": merchant_key,

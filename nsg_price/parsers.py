@@ -255,6 +255,10 @@ def parse_huoqiangshou(data: dict[str, Any]) -> ParsedPrice:
 
 
 def parse_hailuo(data: dict[str, Any]) -> ParsedPrice:
+    catalog_mode = "detail" in data
+    catalog_item = data.get("catalog_item")
+    if catalog_mode:
+        data = data["detail"]
     if data.get("status") == 400533:
         return ParsedPrice(
             game_name=None,
@@ -278,17 +282,22 @@ def parse_hailuo(data: dict[str, Any]) -> ParsedPrice:
             status="unavailable",
             parser_note="data.storeInfo.out_recycle=0",
         )
-    sell_price = as_money(store.get("price"))
+    if catalog_mode:
+        if not isinstance(catalog_item, dict) or str(catalog_item.get("id")) != str(store.get("id")):
+            raise ParserError("hailuo catalog item must match the detail product id")
+        sell_price = as_money(catalog_item.get("price"))
+    else:
+        sell_price = as_money(store.get("price"))
     out_diff = as_money(store.get("out_diff"))
     if sell_price is None or out_diff is None:
-        raise ParserError("海螺缺少 data.storeInfo.price 或 data.storeInfo.out_diff")
+        raise ParserError("海螺缺少商品售价或 data.storeInfo.out_diff")
     return ParsedPrice(
         game_name=str(name) if name else None,
         item_id=str(item_id) if item_id else None,
         sku_id=None,
         sell_price=sell_price,
         recycle_price=sell_price - out_diff,
-        parser_note="recycle_price=data.storeInfo.price-data.storeInfo.out_diff",
+        parser_note="recycle_price=catalog_item.price-detail.data.storeInfo.out_diff" if catalog_mode else "recycle_price=data.storeInfo.price-data.storeInfo.out_diff",
     )
 
 
